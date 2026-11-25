@@ -292,7 +292,9 @@ The two keep independent read positions.
 
 Posting a message moves your own read position to it, in the thread and, for a
 top-level or broadcast message, in the channel. No intent is needed. It does not
-clear a manual unread; only `mark_through` does.
+clear a manual unread; only `mark_through` does. The relay writes that move
+once: when only the shared rows need a retry, the retry leaves it alone, so a
+`mark_unread` sent in between stands.
 
 The response is `{"outcomes":[...],"rows":[...]}`. Each intent commits on its
 own and returns `applied`, `blocked` (missing or forbidden, deliberately the
