@@ -696,6 +696,7 @@ mod postgres_tests {
             "operator_listener_pubkeys",
             "operator_listener_outbox",
             "community_auth_upgrades",
+            "nip_fi_disconnects",
         ] {
             if normalized[insert_pos..].contains(&format!("'{value}'")) {
                 globals.insert(value.to_owned());
@@ -1062,7 +1063,10 @@ mod postgres_tests {
         let mut migrations: Vec<_> = MIGRATOR.iter().collect();
         migrations.sort_by_key(|migration| migration.version);
 
-        assert_eq!(migrations.len(), 109);
+        assert_eq!(migrations.len(), 110);
+        assert_eq!(migrations[109].version, 110);
+        assert!(strip_sql_comments(migrations[109].sql.as_str())
+            .contains("CREATE TABLE scheduled_sends"));
         assert_eq!(migrations[108].version, 109);
         assert!(strip_sql_comments(migrations[108].sql.as_str()).contains("'submitted'"));
         assert_eq!(migrations[107].version, 108);
@@ -1747,6 +1751,7 @@ mod postgres_tests {
             "nip_fi_profile_heads",
             "media_uploaders",
             "media_publications",
+            "scheduled_sends",
             "search_outbox",
             "search_backfill",
         ];
@@ -3531,6 +3536,8 @@ mod postgres_tests {
             "media_uploaders",
             "audit_log",
             "media_publications",
+            "scheduled_sends",
+            "nip_fi_disconnects",
             "relay_members",
             "relay_admin_actions",
             "relay_admin_outbox",
@@ -3621,6 +3628,8 @@ mod postgres_tests {
             "communities",
             "community_auth_upgrades",
             "entity_deletion_requests",
+            "scheduled_sends",
+            "nip_fi_disconnects",
             "entity_deletion_stage_history",
             "user_deletion_fences",
             "entity_deletion_approvals",
