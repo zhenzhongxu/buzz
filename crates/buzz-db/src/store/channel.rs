@@ -239,6 +239,7 @@ pub async fn create_channel_with_id(
             labels,
             unlisted: false,
             members: &[],
+            enforce_creation_policy: false,
         },
     )
     .await?;
@@ -286,6 +287,12 @@ pub struct NewChannel<'a> {
     /// 32-byte pubkeys added as ordinary members invited by the creator. The
     /// caller has authorized each addition.
     pub members: &'a [Vec<u8>],
+    /// Set for a user-signed create: the community's channel creation policy
+    /// then decides whether the creator may make a shared channel (see
+    /// `relay_members::may_create_shared_channel_on`). A DM, or a private
+    /// channel whose members are only the creator and the creator's own
+    /// agents, is never shared. Trusted provisioning leaves it unset.
+    pub enforce_creation_policy: bool,
 }
 
 /// What [`Db::create_channel_with_event`] did.
@@ -349,6 +356,35 @@ pub(crate) async fn create_channel_with_event(
     Ok(ChannelCreate::Created(Box::new(stored)))
 }
 
+/// Whether every one of `pubkeys` other than `owner` is an agent whose
+/// recorded NIP-OA owner is `owner`. The owner record never changes once
+/// set, so the answer cannot go stale.
+async fn all_agents_of(
+    tx: &mut crate::AdmittedTx,
+    pubkeys: &[Vec<u8>],
+    owner: &[u8],
+) -> Result<bool> {
+    let others: Vec<&[u8]> = pubkeys
+        .iter()
+        .map(Vec::as_slice)
+        .filter(|pubkey| *pubkey != owner)
+        .collect();
+    if others.is_empty() {
+        return Ok(true);
+    }
+    let community_id = tx.community();
+    let agents: i64 = sqlx::query_scalar(
+        "SELECT COUNT(DISTINCT pubkey) FROM users \
+         WHERE community_id = $1 AND pubkey = ANY($2) AND agent_owner_pubkey = $3",
+    )
+    .bind(community_id.as_uuid())
+    .bind(&others)
+    .bind(owner)
+    .fetch_one(tx.conn())
+    .await?;
+    Ok(agents == others.len() as i64)
+}
+
 /// Inserts the channel row, its owner and its initial members on `tx`.
 /// Returns `false`, having written nothing, when `channel_id` already exists.
 async fn insert_channel_rows(
@@ -366,6 +402,7 @@ async fn insert_channel_rows(
         labels,
         unlisted,
         members,
+        enforce_creation_policy,
     } = channel;
     let community_id = tx.community();
     if created_by.len() != 32 {
@@ -410,6 +447,18 @@ async fn insert_channel_rows(
     .rows_affected();
 
     let was_created = rows_affected > 0;
+
+    // Decided after the insert, so a resend of a committed create still finds
+    // its channel and gets its receipt; a refusal rolls the insert back.
+    if was_created
+        && enforce_creation_policy
+        && channel_type != ChannelType::Dm
+        && (visibility == ChannelVisibility::Open
+            || !all_agents_of(tx, members, created_by).await?)
+        && !crate::relay_members::may_create_shared_channel_on(tx, created_by).await?
+    {
+        return Err(DbError::AccessDenied(SHARED_CREATION_REFUSAL.to_string()));
+    }
 
     if was_created {
         // Bootstrap the creator as owner.
@@ -1740,6 +1789,8 @@ pub struct ChannelMetadataEdit {
     /// Set for a user-signed edit: settings that take community authority,
     /// such as `auto_join`, are then decided again from the actor's role and
     /// grants, read under the row lock.
+    /// Opening a private channel, which makes it shared, is then also decided
+    /// by the community's channel creation policy.
     pub enforce_community_authority: bool,
 }
 
@@ -1754,6 +1805,11 @@ pub struct ChannelMetadataWrite {
     pub previous_visibility: String,
 }
 
+/// The refusal of an operation that would make a shared channel, from a
+/// member the community's channel creation policy does not allow to.
+pub const SHARED_CREATION_REFUSAL: &str =
+    "only community owners, admins and maintainers may create shared channels";
+
 /// The refusal of a private-to-open change on a channel that holds, or once
 /// held, someone besides the sender and the sender's own agents.
 const PRIVATE_TO_OPEN_REFUSAL: &str =
@@ -1767,7 +1823,17 @@ async fn has_member_besides_sender_and_agents(
     sender: &[u8],
 ) -> Result<bool> {
     let channel_id = w.channel_id;
-    let tx = w.tx();
+    has_member_besides_person_and_agents(w.tx(), channel_id, sender).await
+}
+
+/// Whether `channel_id` has a member, current or removed, that is neither
+/// `person` nor an agent whose NIP-OA owner is `person`. The caller holds the
+/// channel's membership lock, so the answer stays true until commit.
+pub(crate) async fn has_member_besides_person_and_agents(
+    tx: &mut crate::AdmittedTx,
+    channel_id: Uuid,
+    person: &[u8],
+) -> Result<bool> {
     let community_id = tx.community();
     Ok(sqlx::query_scalar::<_, bool>(
         "SELECT EXISTS (SELECT 1 FROM channel_members m \
@@ -1777,7 +1843,7 @@ async fn has_member_besides_sender_and_agents(
     )
     .bind(community_id.as_uuid())
     .bind(channel_id)
-    .bind(sender)
+    .bind(person)
     .fetch_one(tx.conn())
     .await?)
 }
@@ -1861,6 +1927,22 @@ pub(crate) async fn apply_channel_metadata_event(
                 "auto_join requires an open, unarchived channel".to_string(),
             ));
         }
+    }
+    let leaves_open = edit
+        .columns
+        .visibility
+        .as_deref()
+        .unwrap_or(locked.previous_visibility())
+        == ChannelVisibility::Open.as_str();
+    // The policy decision first: it takes the policy lock before the roster
+    // row, the order every creation decision uses.
+    if edit.enforce_community_authority
+        && leaves_open
+        && locked.previous_visibility() != ChannelVisibility::Open.as_str()
+        && !crate::relay_members::may_create_shared_channel_on(locked.tx(), event.pubkey.as_bytes())
+            .await?
+    {
+        return Err(DbError::AccessDenied(SHARED_CREATION_REFUSAL.to_string()));
     }
     if edit.enforce_community_authority && edit.columns.auto_join.is_some() {
         let authority =
@@ -3220,6 +3302,7 @@ mod postgres_tests {
             labels: &[],
             unlisted: false,
             members,
+            enforce_creation_policy: false,
         }
     }
 

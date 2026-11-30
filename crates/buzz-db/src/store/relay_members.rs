@@ -478,6 +478,36 @@ pub(crate) async fn community_authority_on(
     })
 }
 
+/// Whether `actor` may make a shared channel, decided on `tx` from the
+/// community's channel creation policy and the actor's authority. The policy
+/// is read under the shared policy lock that kind:9037 takes exclusively, and
+/// the authority under the actor's roster row lock, so the decision matches
+/// one committed state of both until `tx` commits.
+pub(crate) async fn may_create_shared_channel_on(
+    tx: &mut crate::AdmittedTx,
+    actor: &[u8],
+) -> Result<bool> {
+    let community_id = tx.community();
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, 0))")
+        .bind(crate::community::channel_creation_lock_key(community_id))
+        .execute(tx.conn())
+        .await?;
+    let policy: Option<String> =
+        sqlx::query_scalar("SELECT channel_creation FROM communities WHERE id = $1")
+            .bind(community_id.as_uuid())
+            .fetch_optional(tx.conn())
+            .await?;
+    let policy = policy
+        .map(|value| buzz_core::community::ChannelCreationPolicy::parse_fail_closed(&value))
+        .unwrap_or_default();
+    if policy == buzz_core::community::ChannelCreationPolicy::Members {
+        return Ok(true);
+    }
+    Ok(community_authority_on(tx, actor)
+        .await?
+        .may_create_shared_channel(policy))
+}
+
 /// The outcome of [`set_relay_member_grant`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantResult {
