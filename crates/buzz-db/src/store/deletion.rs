@@ -163,6 +163,7 @@ pub const PENDING_SCOPED_TABLES: &[&str] = &[
     "identity_retirement_actions",
     "identity_retirement_holds",
     "identity_retirement_workflows",
+    "thread_agent_reply_counts",
     "thread_heads",
 ];
 
@@ -183,6 +184,7 @@ pub const APPROVAL_FORWARD_TABLES: &[&str] = &[
     "identity_retirement_workflows",
     "search_backfill",
     "search_outbox",
+    "thread_agent_reply_counts",
     "thread_heads",
 ];
 
