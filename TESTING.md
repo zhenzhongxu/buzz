@@ -16,6 +16,10 @@ just test               # unit + integration (starts Docker if needed)
 cargo test -p buzz-test-client -- --ignored
 ```
 
+For the synthetic historical discovery-repair journey and operator checks, see
+[Checking and repairing channel discovery](docs/operator-channel-discovery.md).
+The script there deliberately damages discovery in a disposable loopback database.
+
 ### Review-Proven Test Standards
 
 Mined from the last 25 PRs' review threads (see Review-Proven Rules in
