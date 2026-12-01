@@ -452,6 +452,32 @@ pub async fn update_relay_member_role(
     commit_membership_write(tx, updated, updated, relay_keypair).await
 }
 
+/// `actor`'s community role and grants, read on `tx` with their roster row
+/// locked `FOR SHARE`: a concurrent grant change, demotion or removal either
+/// commits first and is seen here, or waits until `tx` commits.
+pub(crate) async fn community_authority_on(
+    tx: &mut crate::AdmittedTx,
+    actor: &[u8],
+) -> Result<buzz_core::community::CommunityAuthority> {
+    let community_id = tx.community();
+    let row = sqlx::query(
+        "SELECT role, grants FROM relay_members \
+         WHERE community_id = $1 AND pubkey = $2 FOR SHARE",
+    )
+    .bind(community_id.as_uuid())
+    .bind(hex::encode(actor))
+    .fetch_optional(tx.conn())
+    .await?;
+    Ok(match row {
+        Some(row) => {
+            let role: String = row.try_get("role")?;
+            let grants: Vec<String> = row.try_get("grants")?;
+            buzz_core::community::CommunityAuthority::new(Some(&role), &grants)
+        }
+        None => buzz_core::community::CommunityAuthority::default(),
+    })
+}
+
 /// The outcome of [`set_relay_member_grant`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GrantResult {
